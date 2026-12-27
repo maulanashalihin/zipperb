@@ -67,6 +67,22 @@ for uti in public.zip-archive com.rarlab.rar-archive org.7-zip.7-zip-archive pub
 done
 ```
 
+### "Zipper B can't be opened" — Gatekeeper note
+
+Downloads are currently **ad-hoc signed** (no paid Apple Developer ID yet), so the first time you open a downloaded copy macOS will refuse with a warning that Apple cannot check it for malware. Apps you build yourself from the steps above are not quarantined and open normally.
+
+To open a downloaded build, do one of these:
+
+- Open **System Settings → Privacy & Security**, scroll to the Zipper B message, and click **Open Anyway** (then confirm the follow-up dialog), or
+- Remove the quarantine attribute from Terminal:
+
+  ```sh
+  xattr -dr com.apple.quarantine "/Applications/Zipper B.app"
+  open -a "Zipper B"
+  ```
+
+Only bypass Gatekeeper for builds you trust — ideally ones you downloaded from this repository's releases or built from a tagged source revision. A Developer ID signature plus notarization (Apple Developer Program) would remove this friction entirely; that step is intentionally not taken yet.
+
 ## GUI usage
 
 1. **Open an archive** — double-click it (once Zipper B is the default handler), drag it onto the window, or click **Open archive**.
