@@ -15,7 +15,7 @@ static void BongkarPostWakeEvent(void);
 static void BongkarStartWakeTimer(void);
 
 static NSString *BongkarPendingPath(void) {
-    return @"/tmp/bongkar-pending.txt";
+    return @"/tmp/zipperb-pending.txt";
 }
 
 static void BongkarWritePending(void) {

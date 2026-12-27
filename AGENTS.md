@@ -1,4 +1,4 @@
-# Bongkar — project instructions
+# Zipper B (formerly Bongkar) — project instructions
 
 ## Preflight (MANDATORY, automatic — first actions of every session)
 
@@ -30,9 +30,9 @@ Gates during execution:
   re-check the whole affected area for collateral damage (neighbouring
   controls, wrappers, labels, alignment). Thumbnail-scale "looks fine"
   is not verification. Never claim a fix without measured/visual evidence.
-- Verification launches use the bundle (`open -a Bongkar …` /
-  `~/Applications/Bongkar.app`), not `./bongkar-desktop`, so the process
-  and menu name shown by macOS is "Bongkar".
+- Verification launches use the bundle (`open -a "Zipper B" …` /
+  `~/Applications/Zipper B.app`), not `./bongkar-desktop`, so the process
+  and menu name shown by macOS is "Zipper B".
 
 Full rules: `~/.config/opencode/AGENTS.md` (`<!-- working-rules -->` 1–7).
 This file adds the automatic preflight trigger; it does not replace them.

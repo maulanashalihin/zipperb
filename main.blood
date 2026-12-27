@@ -1,4 +1,4 @@
-/// Bongkar v2: preview an archive, then extract it. One archive at a time.
+/// Zipper B v2: preview an archive, then extract it. One archive at a time.
 namespace bongkar
 
 @derive(Copy, Eq, Show)
@@ -604,7 +604,7 @@ fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
     let drained = drop_drain()
     if !drained.is_empty() {
         load_paths(mut s, drained)
-        try { let empty: Vec<u8> = []; std.sys.Fs.write_atomic("/tmp/bongkar-pending.txt", empty.view_of())? } catch { e => () }
+        try { let empty: Vec<u8> = []; std.sys.Fs.write_atomic("/tmp/zipperb-pending.txt", empty.view_of())? } catch { e => () }
     }
     if !s.poll_started {
         s.poll_started = true
@@ -612,8 +612,8 @@ fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
     }
     match msg {
         .Poll => {
-            if exists("/tmp/bongkar-pending.txt") {
-                let pending_text = try { let b = std.sys.Fs.read_regular_bounded("/tmp/bongkar-pending.txt", 65536)?; b.into_str()? } catch { e => "".clone() }
+            if exists("/tmp/zipperb-pending.txt") {
+                let pending_text = try { let b = std.sys.Fs.read_regular_bounded("/tmp/zipperb-pending.txt", 65536)?; b.into_str()? } catch { e => "".clone() }
                 if !pending_text.trim().is_empty() {
                     let pending_paths: Vec<str> = []
                     for line in pending_text.split("\n") {
@@ -622,7 +622,7 @@ fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
                     }
                     if !pending_paths.is_empty() {
                         load_paths(mut s, pending_paths)
-                        try { let empty: Vec<u8> = []; std.sys.Fs.write_atomic("/tmp/bongkar-pending.txt", empty.view_of())? } catch { e => () }
+                        try { let empty: Vec<u8> = []; std.sys.Fs.write_atomic("/tmp/zipperb-pending.txt", empty.view_of())? } catch { e => () }
                     }
                 }
             }
@@ -816,20 +816,21 @@ priv fn run_app(title: str, w: f32, move state: Model) -> u8 needs { ui.WindowHo
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, BongkarDrop } {
         let _early = drop_install()
-        let lock_opt = try { std.sys.Fs.try_lock_path("/tmp/bongkar.lock")? } catch { std.sys.IoError { .. } => { return 1u8 } }
+        let lock_opt = try { std.sys.Fs.try_lock_path("/tmp/zipperb.lock")? } catch { std.sys.IoError { .. } => { return 1u8 } }
         let lock = match lock_opt {
             .Some(l) => l,
             .None => {
                 let _pumped = pump_for_open()
-                match std.sys.Env.var_non_empty("BONGKAR_OPEN") {
+                let open_env = match std.sys.Env.var_non_empty("ZIPPERB_OPEN") { .Some(v) => Option.Some(v), .None => std.sys.Env.var_non_empty("BONGKAR_OPEN") }
+                match open_env {
                     .Some(path) => {
                         try {
-                            let cur = std.sys.Fs.read_regular_bounded("/tmp/bongkar-pending.txt", 65536)?
+                            let cur = std.sys.Fs.read_regular_bounded("/tmp/zipperb-pending.txt", 65536)?
                             let prev = cur.into_str()?
                             let merged = if prev.trim().is_empty() { path.clone() } else { "${prev.trim()}\n${path}" }
                             let bb = std.bytes.Bytes.new()
                             bb.push_str(merged)
-                            std.sys.Fs.write_atomic("/tmp/bongkar-pending.txt", bb.view_of())?
+                            std.sys.Fs.write_atomic("/tmp/zipperb-pending.txt", bb.view_of())?
                         } catch { e => () }
                     }
                     .None => {}
@@ -837,7 +838,7 @@ pub fn main() -> u8 {
                 return 0u8
             }
         }
-        let forced = std.sys.Env.var_non_empty("BONGKAR_THEME")
+        let forced = match std.sys.Env.var_non_empty("ZIPPERB_THEME") { .Some(v) => Option.Some(v), .None => std.sys.Env.var_non_empty("BONGKAR_THEME") }
         let dark = match forced {
             .Some(v) if std.text.lower(v.clone()) == "dark" => true,
             .Some(v) if std.text.lower(v.clone()) == "light" => false,
@@ -845,12 +846,13 @@ pub fn main() -> u8 {
         }
         let model = create(dark, .BloodRed)
         model.theme_locked = forced.is_some()
-        match std.sys.Env.var_non_empty("BONGKAR_OPEN") {
+        let open_env = match std.sys.Env.var_non_empty("ZIPPERB_OPEN") { .Some(v) => Option.Some(v), .None => std.sys.Env.var_non_empty("BONGKAR_OPEN") }
+        match open_env {
             .Some(path) => load_paths(mut model, [path]),
             .None => {}
         }
         if model.current.is_none() {
-            let pending_text = try { let b = std.sys.Fs.read_regular_bounded("/tmp/bongkar-pending.txt", 65536)?; b.into_str()? } catch { e => "".clone() }
+            let pending_text = try { let b = std.sys.Fs.read_regular_bounded("/tmp/zipperb-pending.txt", 65536)?; b.into_str()? } catch { e => "".clone() }
             if !pending_text.trim().is_empty() {
                 let pending_paths: Vec<str> = []
                 for line in pending_text.split("\n") {
@@ -859,11 +861,11 @@ pub fn main() -> u8 {
                 }
                 if !pending_paths.is_empty() {
                     load_paths(mut model, pending_paths)
-                    try { let empty: Vec<u8> = []; std.sys.Fs.write_atomic("/tmp/bongkar-pending.txt", empty.view_of())? } catch { e => () }
+                    try { let empty: Vec<u8> = []; std.sys.Fs.write_atomic("/tmp/zipperb-pending.txt", empty.view_of())? } catch { e => () }
                 }
             }
         }
-        let code = run_app("Bongkar", 620.0, move model)
+        let code = run_app("Zipper B", 620.0, move model)
         std.sys.Fs.Lock.release(lock)
         code
     }
