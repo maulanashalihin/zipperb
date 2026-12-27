@@ -1,0 +1,271 @@
+/// Zipper B headless CLI: `blood build bongkar.cli.main -o zipperb`.
+/// Machine-friendly companion for scripts/AI agents: one JSON object on
+/// stdout, stable exit codes (0 ok, 1 error/usage, 2 unsupported format,
+/// 3 password required/wrong, 4 unsafe entry path). Passwords are read
+/// from the environment (ZIPPERB_PASSWORD, never from argv).
+namespace bongkar.cli
+
+fn emit(s: str) needs { std.sys.Stdio } {
+    let bb = std.bytes.Bytes.new()
+    bb.push_str(s.clone())
+    bb.push_str("\n")
+    try { std.sys.Stdio.write_out(bb.view_of())? } catch { e => std.sys.Stdio.eprintln(s.clone()) }
+}
+
+fn jesc(s: str) -> str {
+    let out = ""
+    let parts = s.split("\\")
+    let joined = ""
+    for i in 0..parts.len() {
+        if i == 0 { joined = parts[i].clone() } else { joined = "${joined}\\\\${parts[i]}" }
+    }
+    out = joined
+    let parts2 = out.split("\"")
+    let joined2 = ""
+    for i in 0..parts2.len() {
+        if i == 0 { joined2 = parts2[i].clone() } else { joined2 = "${joined2}\\\"${parts2[i]}" }
+    }
+    out = joined2
+    let parts3 = out.split("\n")
+    let joined3 = ""
+    for i in 0..parts3.len() {
+        if i == 0 { joined3 = parts3[i].clone() } else { joined3 = "${joined3}\\n${parts3[i]}" }
+    }
+    out = joined3
+    let parts4 = out.split("\r")
+    let joined4 = ""
+    for i in 0..parts4.len() {
+        if i == 0 { joined4 = parts4[i].clone() } else { joined4 = "${joined4}\\r${parts4[i]}" }
+    }
+    out = joined4
+    let parts5 = out.split("\t")
+    let joined5 = ""
+    for i in 0..parts5.len() {
+        if i == 0 { joined5 = parts5[i].clone() } else { joined5 = "${joined5}\\t${parts5[i]}" }
+    }
+    move joined5
+}
+
+fn jbool(b: bool) -> str {
+    if b { "true".clone() } else { "false".clone() }
+}
+
+fn err_json(code: u64, msg: str) -> str {
+    "{\"ok\":false,\"code\":${code},\"error\":\"${jesc(msg)}\"}"
+}
+
+fn format_token(f: bongkar.Format) -> str {
+    match f {
+        .Zip => "zip".clone(),
+        .Tar => "tar".clone(),
+        .TarGz => "tar.gz".clone(),
+        .Gz => "gz".clone(),
+        .Rar => "rar".clone(),
+        .SevenZ => "7z".clone(),
+        .Unknown => "unknown".clone(),
+    }
+}
+
+fn parse_format(tok: str) -> bongkar.Format {
+    let t = std.text.lower(tok)
+    if t == "zip" { return .Zip }
+    if t == "tar.gz" || t == "tgz" { return .TarGz }
+    if t == "7z" { return .SevenZ }
+    if t == "tar" { return .Tar }
+    if t == "rar" { return .Rar }
+    if t == "gz" { return .Gz }
+    .Unknown
+}
+
+fn resolve_password(env_name: str) -> str needs { std.sys.Env } {
+    let name = if env_name.is_empty() { "ZIPPERB_PASSWORD".clone() } else { env_name.clone() }
+    match std.sys.Env.var_non_empty(name.clone()) {
+        .Some(v) => v,
+        .None => match std.sys.Env.var_non_empty("ZIPPERB_PASSWORD") {
+            .Some(v) => v,
+            .None => match std.sys.Env.var_non_empty("BONGKAR_PASSWORD") {
+                .Some(v) => v,
+                .None => "".clone(),
+            },
+        },
+    }
+}
+
+/// Map an engine error string to a stable exit code.
+fn code_for_error(err: str) -> u64 {
+    let low = std.text.lower(err.clone())
+    if low.contains("unsafe entry path") { return 4u64 }
+    if low.contains("passphrase") || low.contains("incorrect password") || low.contains("password") { return 3u64 }
+    if low.contains("unsupported") { return 2u64 }
+    1u64
+}
+
+struct Tail {
+    pos: Vec<str>
+    dest: str = ""
+    format_tok: str = ""
+    pw_env: str = ""
+    force: bool = false
+}
+
+/// Parse argv tail (from index 2): positionals plus --dest/--format/
+/// --password-env (space or = form) and --force. error_out "" when clean.
+fn parse_tail(args: Vec<str>, start: u64) -> (Tail, str) {
+    let tail = Tail { pos: [] }
+    let err = ""
+    let i = start
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--dest" {
+            if i + 1 < args.len() { tail.dest = args[i + 1].clone(); i += 2 } else { err = "missing value for --dest"; i += 1 }
+        } else if a.starts_with("--dest=") {
+            tail.dest = a[7..a.len()].clone(); i += 1
+        } else if a == "--format" {
+            if i + 1 < args.len() { tail.format_tok = args[i + 1].clone(); i += 2 } else { err = "missing value for --format"; i += 1 }
+        } else if a.starts_with("--format=") {
+            tail.format_tok = a[9..a.len()].clone(); i += 1
+        } else if a == "--password-env" {
+            if i + 1 < args.len() { tail.pw_env = args[i + 1].clone(); i += 2 } else { err = "missing value for --password-env"; i += 1 }
+        } else if a.starts_with("--password-env=") {
+            tail.pw_env = a[15..a.len()].clone(); i += 1
+        } else if a == "--force" {
+            tail.force = true; i += 1
+        } else if a.starts_with("--") {
+            err = "unknown flag: ${a}"; i += 1
+        } else {
+            tail.pos.push(a.clone()); i += 1
+        }
+        if !err.is_empty() { break }
+    }
+    (tail, err)
+}
+
+const USAGE_SHORT: str = "usage: zipperb detect|list|extract|create ... (see zipperb --help)"
+
+fn err_exit(code: u64, msg: str) -> u8 needs { std.sys.Stdio } {
+    emit(err_json(code, msg))
+    code.to_u8()
+}
+
+fn cmd_detect(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (tail, perr) = parse_tail(args, 1)
+    if !perr.is_empty() { return err_exit(1u64, perr) }
+    if tail.pos.len() != 1 { return err_exit(1u64, "usage: zipperb detect <path> — ${USAGE_SHORT}") }
+    let path = tail.pos[0].clone()
+    if !bongkar.exists(path.clone()) { return err_exit(1u64, "file not found: ${path}") }
+    let head = bongkar.read_head(path.clone(), 262)
+    let fmt = bongkar.detect_format(path.clone(), head.view_of())
+    let encrypted = if fmt is .Zip { bongkar.zip_needs_password(path.clone()) } else { false }
+    emit("{\"ok\":true,\"code\":0,\"path\":\"${jesc(path)}\",\"format\":\"${format_token(fmt)}\",\"encrypted\":${jbool(encrypted)}}")
+    0u8
+}
+
+fn cmd_list(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (tail, perr) = parse_tail(args, 1)
+    if !perr.is_empty() { return err_exit(1u64, perr) }
+    if tail.pos.len() != 1 { return err_exit(1u64, "usage: zipperb list <path> [--password-env NAME] — ${USAGE_SHORT}") }
+    let path = tail.pos[0].clone()
+    if !bongkar.exists(path.clone()) { return err_exit(1u64, "file not found: ${path}") }
+    let head = bongkar.read_head(path.clone(), 262)
+    let fmt = bongkar.detect_format(path.clone(), head.view_of())
+    if fmt is .Unknown { return err_exit(2u64, "unsupported format: ${path}") }
+    let pw = resolve_password(tail.pw_env.clone())
+    let encrypted_zip = (fmt is .Zip) && bongkar.zip_needs_password(path.clone())
+    let entries = bongkar.list_entries(path.clone(), fmt, pw.clone())
+    let pw_sensitive = encrypted_zip || (fmt is .Rar) || (fmt is .SevenZ)
+    if entries.is_empty() && pw_sensitive {
+        if pw.is_empty() {
+            return err_exit(3u64, "password required (set ZIPPERB_PASSWORD or --password-env NAME)")
+        }
+        return err_exit(3u64, "could not list archive (wrong password or unreadable archive)")
+    }
+    let parts = ""
+    for i in 0..entries.len() {
+        let e = entries[i].clone()
+        let size_json = if e.size_known { "${e.size}" } else { "null".clone() }
+        let item = "{\"name\":\"${jesc(e.name)}\",\"size\":${size_json}}"
+        if i == 0 { parts = item } else { parts = "${parts},${item}" }
+    }
+    let encrypted = encrypted_zip || (entries.is_empty() && pw_sensitive)
+    emit("{\"ok\":true,\"code\":0,\"path\":\"${jesc(path)}\",\"format\":\"${format_token(fmt)}\",\"encrypted\":${jbool(encrypted)},\"entries\":[${parts}]}")
+    0u8
+}
+
+fn cmd_extract(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (tail, perr) = parse_tail(args, 1)
+    if !perr.is_empty() { return err_exit(1u64, perr) }
+    if tail.pos.len() != 1 { return err_exit(1u64, "usage: zipperb extract <path> [--dest DIR] [--password-env NAME] — ${USAGE_SHORT}") }
+    let path = tail.pos[0].clone()
+    if !bongkar.exists(path.clone()) { return err_exit(1u64, "file not found: ${path}") }
+    let head = bongkar.read_head(path.clone(), 262)
+    let fmt = bongkar.detect_format(path.clone(), head.view_of())
+    if fmt is .Unknown { return err_exit(2u64, "unsupported format: ${path}") }
+    let pw = resolve_password(tail.pw_env.clone())
+    if (fmt is .Zip) && bongkar.zip_needs_password(path.clone()) && pw.is_empty() {
+        return err_exit(3u64, "password required (set ZIPPERB_PASSWORD or --password-env NAME)")
+    }
+    let dest = if tail.dest.is_empty() { bongkar.reserve_dest(path.clone(), fmt) } else { tail.dest.clone() }
+    let entries = bongkar.list_entries(path.clone(), fmt, pw.clone())
+    let err = bongkar.extract_archive(path.clone(), fmt, dest.clone(), pw.clone())
+    if !err.is_empty() { return err_exit(code_for_error(err.clone()), err) }
+    emit("{\"ok\":true,\"code\":0,\"archive\":\"${jesc(path)}\",\"format\":\"${format_token(fmt)}\",\"dest\":\"${jesc(dest)}\",\"entries\":${entries.len()}}")
+    0u8
+}
+
+fn cmd_create(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let (tail, perr) = parse_tail(args, 1)
+    if !perr.is_empty() { return err_exit(1u64, perr) }
+    if tail.pos.len() < 2 { return err_exit(1u64, "usage: zipperb create <output> <input...> [--format zip|tar.gz|7z] [--force] — ${USAGE_SHORT}") }
+    let output = tail.pos[0].clone()
+    let inputs: Vec<str> = []
+    for i in 1..tail.pos.len() { inputs.push(tail.pos[i].clone()) }
+    let tok = if tail.format_tok.is_empty() { "zip".clone() } else { tail.format_tok.clone() }
+    let fmt = parse_format(tok.clone())
+    if !(fmt is .Zip) && !(fmt is .TarGz) && !(fmt is .SevenZ) {
+        return err_exit(2u64, "unsupported create format: ${tok} (supported: zip, tar.gz, 7z)")
+    }
+    for inp in inputs.view_of() {
+        if !bongkar.exists(inp.clone()) { return err_exit(1u64, "input not found: ${inp}") }
+    }
+    if bongkar.exists(output.clone()) && !tail.force {
+        return err_exit(1u64, "output exists (use --force): ${output}")
+    }
+    let entries = bongkar.pack_expand(inputs.view_of())
+    if entries.is_empty() { return err_exit(1u64, "nothing to pack") }
+    let err = bongkar.create_archive(inputs.view_of(), fmt, output.clone())
+    if !err.is_empty() { return err_exit(code_for_error(err.clone()), err) }
+    emit("{\"ok\":true,\"code\":0,\"output\":\"${jesc(output)}\",\"format\":\"${format_token(fmt)}\",\"inputs\":${inputs.len()},\"entries\":${entries.len()}}")
+    0u8
+}
+
+fn print_help() needs { std.sys.Stdio } {
+    emit("zipperb — headless archive tool (companion to the Zipper B app)")
+    emit("commands:")
+    emit("  detect <path>")
+    emit("  list <path> [--password-env NAME]")
+    emit("  extract <path> [--dest DIR] [--password-env NAME]")
+    emit("  create <output> <input...> [--format zip|tar.gz|7z] [--force]")
+    emit("output: one JSON object on stdout; password via env ZIPPERB_PASSWORD (never argv)")
+    emit("exit codes: 0 ok, 1 error/usage, 2 unsupported format, 3 password required/wrong, 4 unsafe entry path")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let args = std.os.args()
+        if args.len() < 1 {
+            emit(err_json(1u64, USAGE_SHORT.clone()))
+            return 1u8
+        }
+        let cmd = args[0].clone()
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            print_help()
+            return 0u8
+        }
+        if cmd == "detect" { return cmd_detect(args) }
+        if cmd == "list" { return cmd_list(args) }
+        if cmd == "extract" { return cmd_extract(args) }
+        if cmd == "create" { return cmd_create(args) }
+        emit(err_json(1u64, "unknown command: ${cmd} — ${USAGE_SHORT}"))
+        1u8
+    }
+}

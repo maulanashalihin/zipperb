@@ -10,6 +10,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp bongkar-desktop "$APP/Contents/MacOS/Zipper B"
 chmod +x "$APP/Contents/MacOS/Zipper B"
+# Headless CLI companion (optional; build with: blood build bongkar.cli.main -o zipperb)
+if [ -f zipperb ]; then cp zipperb "$APP/Contents/MacOS/zipperb"; chmod +x "$APP/Contents/MacOS/zipperb"; fi
 
 python3 - "$APP" <<'PYEOF'
 import plistlib, sys
