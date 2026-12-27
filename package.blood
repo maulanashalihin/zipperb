@@ -1,0 +1,20 @@
+Package {
+    name: "bongkar"
+    version: "0.1.0"
+    entry: "bongkar.main"
+    caps: [.Fs, .Process, .Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["bongkar_drop_*", "bongkar_pick_*", "bongkar_system_*", "bongkar_pump_*"]
+        macos: Link { c_sources: ["drop_mac.m"], frameworks: ["AppKit"], c_flags: ["-fobjc-arc"] }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "dd825ea5869483fde10a9e290f14f20db80367f7", path: "packages/core" } }
+        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "dd825ea5869483fde10a9e290f14f20db80367f7", path: "packages/theme" } }
+        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "dd825ea5869483fde10a9e290f14f20db80367f7", path: "packages/components" } }
+        Dep { name: "tar", source: .Blood }
+    ]
+}

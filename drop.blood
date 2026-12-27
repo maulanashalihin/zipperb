@@ -1,0 +1,67 @@
+/// Native macOS file drop + open panel, via a small ObjC shim (drop_mac.m).
+namespace bongkar
+
+extern service BongkarDrop {
+    fn install() -> u64 = "bongkar_drop_install"
+    fn drain(mut out: [u8]) -> u64 = "bongkar_drop_drain"
+    fn pick(mut out: [u8]) -> u64 = "bongkar_pick_files"
+    fn pick_dir(mut out: [u8]) -> u64 = "bongkar_pick_dir"
+    fn system_dark() -> u64 = "bongkar_system_dark"
+    fn pump_open() -> u64 = "bongkar_pump_open"
+}
+
+fn paths_from_bytes(buf: Vec<u8>, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if n == 0 { return out }
+    let view = buf.view_of()
+    let text = try { std.text.from_utf8_slice(view[0..n])? } catch { e => return out }
+    for part in text.split("\n") {
+        let t = part.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    move out
+}
+
+/// Install the drag destination on the Bongkar window. True once installed.
+pub fn drop_install() -> bool needs { bongkar.BongkarDrop } {
+    BongkarDrop.install() == 1u64
+}
+
+/// Drain paths dropped since the last call (newline-joined in C).
+pub fn drop_drain() -> Vec<str> needs { bongkar.BongkarDrop } {
+    let buf = std.Vec.with_capacity_u8(65536)
+    buf.resize_u8(65536, 0u8)
+    let n = BongkarDrop.drain(mut buf)
+    paths_from_bytes(buf, n)
+}
+
+/// Show the native open panel; returns chosen paths (empty on cancel).
+pub fn drop_pick() -> Vec<str> needs { bongkar.BongkarDrop } {
+    let buf = std.Vec.with_capacity_u8(65536)
+    buf.resize_u8(65536, 0u8)
+    let n = BongkarDrop.pick(mut buf)
+    paths_from_bytes(buf, n)
+}
+
+/// True when macOS is currently in Dark Mode.
+pub fn system_is_dark() -> bool needs { bongkar.BongkarDrop } {
+    BongkarDrop.system_dark() == 1u64
+}
+
+/// Spin the runloop briefly so a LaunchServices open event (cold launch via
+/// Open With) is dispatched before the UI starts; queued paths are persisted
+/// to the pending file by the shim for Blood to load at startup.
+pub fn pump_for_open() -> u64 needs { bongkar.BongkarDrop } {
+    BongkarDrop.pump_open()
+}
+
+/// Show the native choose-directory panel; returns the picked folder path.
+pub fn pick_directory() -> Option<str> needs { bongkar.BongkarDrop } {
+    let buf = std.Vec.with_capacity_u8(65536)
+    buf.resize_u8(65536, 0u8)
+    let n = BongkarDrop.pick_dir(mut buf)
+    if n == 0u64 { return .None }
+    let paths = paths_from_bytes(buf, n)
+    if paths.is_empty() { return .None }
+    .Some(paths[0].clone())
+}

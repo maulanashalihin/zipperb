@@ -1,0 +1,125 @@
+/// Headless verification program: `blood build bongkar.selftest.main`.
+/// Expects fixtures under testdata/ (see PLAN.md); exit 0 iff all pass.
+namespace bongkar.selftest
+
+fn check(name: str, ok: bool) -> u64 needs { std.sys.Stdio } {
+    if ok {
+        std.sys.Stdio.eprintln("PASS ${name}")
+        0u64
+    } else {
+        std.sys.Stdio.eprintln("FAIL ${name}")
+        1u64
+    }
+}
+
+fn read_small(path: str) -> str needs { std.sys.Fs } {
+    let v = bongkar.read_head(path, 4096)
+    let b = std.bytes.Bytes.from_vec(v)
+    try { b.into_str()? } catch { e => "".clone() }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let base = "/Volumes/data/Project/bongkar/testdata"
+        let fails = 0u64
+
+        // Detection.
+        let head_gz = bongkar.read_head("${base}/sample.tar.gz", 262)
+        fails += check("detect tar.gz", bongkar.detect_format("${base}/sample.tar.gz", head_gz.view_of()) is .TarGz)
+        let head_rar = bongkar.read_head("${base}/sample.rar", 262)
+        fails += check("detect rar", bongkar.detect_format("${base}/sample.rar", head_rar.view_of()) is .Rar)
+
+        // Listing (preview data).
+        let l_zip = bongkar.list_entries("${base}/sample.zip", .Zip, "")
+        fails += check("list zip", l_zip.len() == 2 && l_zip[0].name == "hello.txt" && l_zip[1].size == 10u64)
+        let l_targz = bongkar.list_entries("${base}/sample.tar.gz", .TarGz, "")
+        fails += check("list tar.gz", l_targz.len() == 2 && l_targz[1].name == "notes/today")
+        let l_rar = bongkar.list_entries("${base}/sample.rar", .Rar, "")
+        fails += check("list rar", l_rar.len() >= 2 && l_rar[0].name == "test.txt")
+
+        // Native zip.
+        let d_zip = bongkar.reserve_dest("${base}/sample.zip", .Zip)
+        let r_zip = bongkar.extract_archive("${base}/sample.zip", .Zip, d_zip.clone(), "")
+        fails += check("zip extract", r_zip.is_empty())
+        fails += check("zip hello.txt", read_small("${d_zip}/hello.txt") == "hello bongkar\n")
+        fails += check("zip notes/today", read_small("${d_zip}/notes/today") == "hello tar\n")
+
+        // Native tar.
+        let d_tar = bongkar.reserve_dest("${base}/sample.tar", .Tar)
+        let r_tar = bongkar.extract_archive("${base}/sample.tar", .Tar, d_tar.clone(), "")
+        fails += check("tar extract", r_tar.is_empty() && read_small("${d_tar}/hello.txt") == "hello bongkar\n")
+
+        // Native tar.gz.
+        let d_targz = bongkar.reserve_dest("${base}/sample.tar.gz", .TarGz)
+        let r_targz = bongkar.extract_archive("${base}/sample.tar.gz", .TarGz, d_targz.clone(), "")
+        fails += check("tar.gz extract", r_targz.is_empty() && read_small("${d_targz}/notes/today") == "hello tar\n")
+
+        // Native single .gz.
+        let d_gz = bongkar.reserve_dest("${base}/sample.txt.gz", .Gz)
+        let r_gz = bongkar.extract_archive("${base}/sample.txt.gz", .Gz, d_gz.clone(), "")
+        fails += check("gz extract", r_gz.is_empty() && read_small(d_gz.clone()) == "hello bongkar\n")
+
+        // bsdtar fallback: 7z.
+        let d_7z = bongkar.reserve_dest("${base}/sample.7z", .SevenZ)
+        let r_7z = bongkar.extract_archive("${base}/sample.7z", .SevenZ, d_7z.clone(), "")
+        fails += check("7z extract", r_7z.is_empty() && read_small("${d_7z}/testdata/src/hello.txt") == "hello bongkar\n")
+
+        // bsdtar fallback: rar.
+        let d_rar = bongkar.reserve_dest("${base}/sample.rar", .Rar)
+        let r_rar = bongkar.extract_archive("${base}/sample.rar", .Rar, d_rar.clone(), "")
+        fails += check("rar extract", r_rar.is_empty() && read_small("${d_rar}/test.txt").starts_with("test text document"))
+
+        // Encrypted zip: refused without password, fallback with password.
+        let d_enc = bongkar.reserve_dest("${base}/encrypted.zip", .Zip)
+        let r_enc0 = bongkar.extract_archive("${base}/encrypted.zip", .Zip, d_enc.clone(), "")
+        fails += check("encrypted zip refused w/o password", !r_enc0.is_empty())
+        let l_enc0 = bongkar.list_entries("${base}/encrypted.zip", .Zip, "")
+        let l_enc = bongkar.list_entries("${base}/encrypted.zip", .Zip, "secretpw")
+        fails += check("list encrypted zip", l_enc0.len() == 1 && l_enc.len() == 1 && l_enc[0].name == "testdata/src/hello.txt")
+        let r_enc = bongkar.extract_archive("${base}/encrypted.zip", .Zip, d_enc.clone(), "secretpw")
+        fails += check("encrypted zip fallback", r_enc.is_empty() && read_small("${d_enc}/testdata/src/hello.txt") == "hello bongkar\n")
+
+        // Zip-slip: rejected, nothing written outside (or inside) dest.
+        let d_evil = bongkar.reserve_dest("${base}/evil.zip", .Zip)
+        let r_evil = bongkar.extract_archive("${base}/evil.zip", .Zip, d_evil.clone(), "")
+        fails += check("zip-slip rejected", !r_evil.is_empty())
+        fails += check("zip-slip wrote nothing", !bongkar.exists("${base}/evil.txt") && !bongkar.exists("${d_evil}/evil.txt") && !bongkar.exists("${d_evil}/ok.txt"))
+
+        // Zipper: create zip/tar.gz/7z and read them back.
+        let pack_inputs: Vec<str> = ["${base}/src/hello.txt", "${base}/src/notes/today"]
+        let packed_zip = "${base}/packed.zip"
+        let pn = 2u64
+        while bongkar.exists(packed_zip.clone()) {
+            packed_zip = "${base}/packed-${pn}.zip"
+            pn += 1
+        }
+        let r_pzip = bongkar.create_archive(pack_inputs.view_of(), .Zip, packed_zip.clone())
+        let l_pzip = bongkar.list_entries(packed_zip.clone(), .Zip, "")
+        fails += check("create zip", r_pzip.is_empty() && l_pzip.len() == 2)
+        let packed_tgz = "${base}/packed.tar.gz"
+        while bongkar.exists(packed_tgz.clone()) {
+            packed_tgz = "${base}/packed-2.tar.gz"
+        }
+        let r_ptgz = bongkar.create_archive(pack_inputs.view_of(), .TarGz, packed_tgz.clone())
+        let l_ptgz = bongkar.list_entries(packed_tgz.clone(), .TarGz, "")
+        fails += check("create tar.gz", r_ptgz.is_empty() && l_ptgz.len() == 2)
+        let packed_7z = "${base}/packed.7z"
+        while bongkar.exists(packed_7z.clone()) {
+            packed_7z = "${base}/packed-2.7z"
+        }
+        let r_p7z = bongkar.create_archive(pack_inputs.view_of(), .SevenZ, packed_7z.clone())
+        let l_p7z = bongkar.list_entries(packed_7z.clone(), .SevenZ, "")
+        fails += check("create 7z", r_p7z.is_empty() && l_p7z.len() >= 2)
+        let srcs: Vec<str> = ["${base}/src"]
+        let expanded = bongkar.pack_expand(srcs.view_of())
+        fails += check("pack_expand folder", expanded.len() == 2)
+
+        if fails == 0 {
+            std.sys.Stdio.eprintln("ALL PASS")
+            0u8
+        } else {
+            std.sys.Stdio.eprintln("${fails} FAILURES")
+            1u8
+        }
+    }
+}

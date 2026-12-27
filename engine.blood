@@ -1,0 +1,602 @@
+/// Extraction engine: native Blood zip/tar/gzip plus bsdtar fallback.
+namespace bongkar
+
+@derive(Copy, Eq, Show)
+pub enum Format { Zip, Tar, TarGz, Gz, Rar, SevenZ, Unknown }
+
+pub fn format_label(f: Format) -> str {
+    match f {
+        .Zip => "ZIP",
+        .Tar => "TAR",
+        .TarGz => "TAR.GZ",
+        .Gz => "GZ",
+        .Rar => "RAR",
+        .SevenZ => "7Z",
+        .Unknown => "UNKNOWN",
+    }
+}
+
+fn base_name(path: str) -> str {
+    let last = path.clone()
+    for part in path.split("/") {
+        if !part.is_empty() { last = part.clone() }
+    }
+    move last
+}
+
+fn parent_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() <= 1 { return "" }
+    let out = ""
+    for i in 0..parts.len() - 1 {
+        let part = parts[i]
+        if out.is_empty() {
+            out = part.clone()
+        } else {
+            out = "${out}/${part}"
+        }
+    }
+    // "/a/b" splits to ["", "a", "b"]; the join above yields "/a" once the
+    // leading empty part is prepended by the first separator.
+    if path.starts_with("/") && !out.starts_with("/") { out = "/${out}" }
+    move out
+}
+
+pub fn stem_of(path: str, format: Format) -> str {
+    let name = base_name(path)
+    if format is .TarGz {
+        if name.ends_with(".tar.gz") { return name[0..name.len() - 7].clone() }
+        if name.ends_with(".tgz") { return name[0..name.len() - 4].clone() }
+    }
+    let dot: u64 = 0
+    let found = false
+    for i in 0..name.len() {
+        if name.byte(i) == 46u8 {
+            dot = i
+            found = true
+        }
+    }
+    if found && dot > 0 { return name[0..dot].clone() }
+    move name
+}
+
+fn ext_is(path: str, ext: str) -> bool {
+    std.text.lower(path).ends_with(ext)
+}
+
+/// Detect by magic bytes first, then by extension.
+pub fn detect_format(path: str, head: [u8]) -> Format {
+    let n = head.len()
+    if n >= 4 && head[0] == 0x50u8 && head[1] == 0x4bu8 { return .Zip }
+    if n >= 6 && head[0] == 0x52u8 && head[1] == 0x61u8 && head[2] == 0x72u8 && head[3] == 0x21u8 { return .Rar }
+    if n >= 6 && head[0] == 0x37u8 && head[1] == 0x7au8 && head[2] == 0xbcu8 && head[3] == 0xafu8 { return .SevenZ }
+    if n >= 2 && head[0] == 0x1fu8 && head[1] == 0x8bu8 {
+        if ext_is(path, ".tar.gz") || ext_is(path, ".tgz") { return .TarGz }
+        return .Gz
+    }
+    if n > 262 {
+        let ustar = true
+        let magic = b"ustar"
+        for i in 0..5 {
+            if head[257 + i] != magic[i] { ustar = false }
+        }
+        if ustar { return .Tar }
+    }
+    if ext_is(path, ".tar.gz") || ext_is(path, ".tgz") { return .TarGz }
+    if ext_is(path, ".tar") { return .Tar }
+    if ext_is(path, ".zip") { return .Zip }
+    if ext_is(path, ".rar") { return .Rar }
+    if ext_is(path, ".7z") { return .SevenZ }
+    if ext_is(path, ".gz") { return .Gz }
+    .Unknown
+}
+
+pub fn exists(p: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(p)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn is_dir(p: str) -> bool needs { std.sys.Fs } {
+    try { let st = std.sys.Fs.lstat(p)?; st.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn entry_size(p: str) -> u64 needs { std.sys.Fs } {
+    try { let st = std.sys.Fs.lstat(p)?; st.len } catch { std.sys.IoError { .. } => 0u64 }
+}
+
+/// Reserve a non-existing destination next to the archive: `<dir>/<stem>`,
+/// then `<stem>-2`, `<stem>-3`, ... Never overwrites.
+pub fn reserve_dest(archive_path: str, format: Format) -> str needs { std.sys.Fs } {
+    let dir = parent_of(archive_path)
+    let base_dir = if dir.is_empty() { "." } else { dir }
+    let stem = stem_of(archive_path, format)
+    let candidate = "${base_dir}/${stem}"
+    let n = 2u64
+    while exists(candidate) {
+        candidate = "${base_dir}/${stem}-${n}"
+        n += 1
+    }
+    move candidate
+}
+
+fn mkdir_p(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() || path == "." { return "" }
+    let cur = ""
+    if path.starts_with("/") { cur = "/" }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if cur.is_empty() || cur == "/" {
+            cur = "${cur}${part}"
+        } else {
+            cur = "${cur}/${part}"
+        }
+        if exists(cur) {
+            if !is_dir(cur) { return "Not a directory: ${cur}" }
+            continue
+        }
+        let err = try { std.sys.Fs.create_dir(cur)?; "" } catch { e => "Cannot create folder ${cur}: ${e}" }
+        if !err.is_empty() { return err }
+    }
+    ""
+}
+
+/// Normalize an archive entry path; "" means unsafe (absolute, `..`, backslash, drive prefix).
+fn safe_rel(path: str) -> str {
+    if path.is_empty() { return "" }
+    if path.starts_with("/") || path.starts_with("\\") { return "" }
+    if path.contains("\\") { return "" }
+    if path.len() >= 2 && path[1..2] == ":" { return "" }
+    let out = ""
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { return "" }
+        if out.is_empty() {
+            out = part.clone()
+        } else {
+            out = "${out}/${part}"
+        }
+    }
+    move out
+}
+
+fn write_entry(dest_root: str, rel: str, bytes: [u8]) -> str needs { std.sys.Fs } {
+    let full = "${dest_root}/${rel}"
+    let err1 = mkdir_p(parent_of(full))
+    if !err1.is_empty() { return err1 }
+    try { std.sys.Fs.write_atomic(full, bytes)?; "" } catch { e => "Cannot write ${rel}: ${e}" }
+}
+
+fn zip_options() -> zip.Options {
+    let opts = zip.Options.default()
+    opts.max_archive_bytes = 536_870_912
+    opts.max_entry_bytes = 268_435_456
+    opts.max_inflated_bytes = 1_073_741_824
+    opts.max_inflate_bytes = 268_435_456
+    move opts
+}
+
+fn zip_extract(archive_path: str, dest: str, password: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 536_870_912)? } catch { e => { return "Cannot read archive: ${e}" } }
+    let bytes = raw.into_vec()
+    let opts = zip_options()
+    let arc = try { zip.Archive.from_bytes_with(bytes.view_of(), opts)? } catch { e => { return zip_open_error(e, archive_path, dest, password) } }
+    let entries = arc.entries()
+    // Pass 1: validate every path before writing anything.
+    for i in 0..entries.len() {
+        let en = entries[i]
+        let is_dir = en.path.ends_with("/")
+        if safe_rel(en.path).is_empty() && !is_dir {
+            return "Unsafe entry path in zip: ${en.path}"
+        }
+        let mode = en.external_attrs >> 16u32
+        if mode & 0o170000u32 == 0o120000u32 {
+            return "Symlink entries are not supported: ${en.path}"
+        }
+    }
+    let err0 = mkdir_p(dest)
+    if !err0.is_empty() { return err0 }
+    // Pass 2: write.
+    for i in 0..entries.len() {
+        let en = entries[i]
+        let rel = safe_rel(en.path)
+        if en.path.ends_with("/") {
+            if !rel.is_empty() {
+                let err = mkdir_p("${dest}/${rel}")
+                if !err.is_empty() { return err }
+            }
+            continue
+        }
+        let data = try { arc.bytes_at(i, opts)? } catch { e => { return "Zip entry failed (${en.path}): ${e}" } }
+        let err = write_entry(dest, rel, data.view_of())
+        if !err.is_empty() { return err }
+    }
+    ""
+}
+
+fn zip_open_error(e: zip.Error, archive_path: str, dest: str, password: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match e {
+        .Unsupported { feature: .Encrypted } => {
+            if password.is_empty() { return "Encrypted zip: enter a password" }
+            bsdtar_extract(archive_path, dest, password)
+        }
+        _ => "Cannot open zip archive: ${e}",
+    }
+}
+
+fn tar_extract_bytes(raw: [u8], dest: str) -> str needs { std.sys.Fs } {
+    let err0 = mkdir_p(dest)
+    if !err0.is_empty() { return err0 }
+    let r = tar.Reader.with_options(tar.Options.extract())
+    r.push(raw)
+    r.finish()
+    let current = ""
+    let current_dir = false
+    let data: Vec<u8> = []
+    loop {
+        let step = try { r.next()? } catch { e => { return "Tar error: ${e}" } }
+        match step {
+            .Entry { header } => {
+                if header.kind is .Symlink || header.kind is .Hardlink {
+                    return "Link entries are not supported: ${header.path}"
+                }
+                let rel = safe_rel(header.path)
+                if rel.is_empty() {
+                    // Options.extract() already normalized; a root entry maps to dest itself.
+                    if !(header.kind is .Directory) {
+                        return "Unsafe entry path in tar: ${header.path}"
+                    }
+                    current = dest.clone()
+                } else {
+                    current = "${dest}/${rel}"
+                }
+                current_dir = header.kind is .Directory
+                data.clear()
+                if current_dir {
+                    let err = mkdir_p(current.clone())
+                    if !err.is_empty() { return err }
+                }
+            }
+            .Data { at, len } => {
+                let buf = r.buffer()
+                for i in at..at + len {
+                    data.push(buf[i])
+                }
+            }
+            .EntryEnd => {
+                if !current_dir && !current.is_empty() {
+                    let parent = parent_of(current.clone())
+                    let err1 = mkdir_p(parent)
+                    if !err1.is_empty() { return err1 }
+                    let err = try { std.sys.Fs.write_atomic(current.clone(), data.view_of())?; "" } catch { e => "Cannot write ${current}: ${e}" }
+                    if !err.is_empty() { return err }
+                }
+                data.clear()
+            }
+            .End => break,
+            .NeedMore => return "Truncated tar archive",
+        }
+    }
+    try { r.expect_end()?; "" } catch { e => "Tar error: ${e}" }
+}
+
+fn first_line(s: str) -> str {
+    for part in s.split("\n") {
+        let t = part.trim()
+        if !t.is_empty() { return t.clone() }
+    }
+    ""
+}
+
+fn bsdtar_extract(archive_path: str, dest: str, password: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tool = match std.sys.which("bsdtar", std.sys.WhichMode.BinaryOnly) {
+        .Some(p) => p,
+        .None => match std.sys.which("tar", std.sys.WhichMode.BinaryOnly) {
+            .Some(p) => p,
+            .None => return "bsdtar/tar not found on this system",
+        },
+    }
+    let err0 = mkdir_p(dest)
+    if !err0.is_empty() { return err0 }
+    let args: Vec<str> = [tool.clone(), "-x", "-f", archive_path.clone(), "-C", dest.clone()]
+    if !password.is_empty() {
+        args.push("--passphrase")
+        args.push(password.clone())
+    }
+    let cmd = std.sys.argv_command(args)
+    cmd.timeout_ns = 600_000_000_000
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e => { return "Cannot run ${tool}: ${e}" } }
+    match out.status {
+        std.sys.Exit.Code { code: 0 } => "",
+        std.sys.Exit.Code { code } => {
+            let line = first_line(out.stderr)
+            if line.is_empty() { "bsdtar failed (exit ${code})" } else { "bsdtar failed (exit ${code}): ${line}" }
+        }
+        _ => "bsdtar terminated abnormally",
+    }
+}
+
+/// Extract one archive. Returns "" on success, otherwise a user-facing error.
+/// `dest` is a directory for archive formats, a file path for single `.gz`.
+pub fn extract_archive(archive_path: str, format: Format, dest: str, password: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match format {
+        .Zip => zip_extract(archive_path, dest, password),
+        .Tar => {
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 1_073_741_824)? } catch { e => { return "Cannot read archive: ${e}" } }
+            let v = raw.into_vec()
+            tar_extract_bytes(v.view_of(), dest)
+        }
+        .TarGz => {
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 536_870_912)? } catch { e => { return "Cannot read archive: ${e}" } }
+            let rv = raw.into_vec()
+            let plain = try { std.compress.gzip.decompress(rv.view_of(), 1_073_741_824)? } catch { e => { return "Cannot decompress gzip: ${e}" } }
+            tar_extract_bytes(plain.view_of(), dest)
+        }
+        .Gz => {
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 536_870_912)? } catch { e => { return "Cannot read archive: ${e}" } }
+            let rv = raw.into_vec()
+            let plain = try { std.compress.gzip.decompress(rv.view_of(), 1_073_741_824)? } catch { e => { return "Cannot decompress gzip: ${e}" } }
+            let err1 = mkdir_p(parent_of(dest.clone()))
+            if !err1.is_empty() { return err1 }
+            try { std.sys.Fs.write_atomic(dest.clone(), plain.view_of())?; "" } catch { e => "Cannot write file: ${e}" }
+        }
+        .Rar => bsdtar_extract(archive_path, dest, password),
+        .SevenZ => bsdtar_extract(archive_path, dest, password),
+        .Unknown => "Unsupported format",
+    }
+}
+
+/// Read the first bytes of a file for format detection (empty on error).
+pub fn read_head(path: str, n: u64) -> Vec<u8> needs { std.sys.Fs } {
+    try { let b = std.sys.Fs.read_regular_bounded(path, n)?; b.into_vec() } catch { e => { let empty: Vec<u8> = []; move empty } }
+}
+
+pub fn archive_name(path: str) -> str {
+    base_name(path)
+}
+
+pub fn parent_dir(path: str) -> str {
+    let p = parent_of(path)
+    if p.is_empty() { "." } else { move p }
+}
+
+/// One row of an archive-contents preview.
+pub struct EntryInfo {
+    pub name: str
+    pub size: u64
+    pub size_known: bool = true
+}
+
+fn tar_list(raw: [u8]) -> Vec<EntryInfo> {
+    let out: Vec<EntryInfo> = []
+    let r = tar.Reader.with_options(tar.Options.raw())
+    r.push(raw)
+    r.finish()
+    loop {
+        let step = try { r.next()? } catch { e => { return out } }
+        match step {
+            .Entry { header } => {
+                if header.kind is .Regular {
+                    out.push(EntryInfo { name: header.path.clone(), size: header.size, size_known: true })
+                }
+            }
+            .Data { at: _, len: _ } => {}
+            .EntryEnd => {}
+            .End => break,
+            .NeedMore => break,
+        }
+    }
+    move out
+}
+
+fn bsdtar_tool() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.which("bsdtar", std.sys.WhichMode.BinaryOnly) {
+        .Some(p) => p,
+        .None => match std.sys.which("tar", std.sys.WhichMode.BinaryOnly) {
+            .Some(p) => p,
+            .None => "".clone(),
+        },
+    }
+}
+
+fn bsdtar_list(archive_path: str, password: str) -> Vec<EntryInfo> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let out: Vec<EntryInfo> = []
+    let tool = bsdtar_tool()
+    if tool.is_empty() { return out }
+    let args: Vec<str> = [tool.clone(), "-t", "-f", archive_path.clone()]
+    if !password.is_empty() {
+        args.push("--passphrase")
+        args.push(password.clone())
+    }
+    let cmd = std.sys.argv_command(args)
+    cmd.timeout_ns = 120_000_000_000
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let result = try { std.sys.Process.run_status(cmd)? } catch { e => { return out } }
+    if !(result.status is std.sys.Exit.Code { code: 0 }) { return out }
+    for line in result.stdout.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() {
+            out.push(EntryInfo { name: t.clone(), size: 0, size_known: false })
+        }
+    }
+    move out
+}
+
+/// True when a zip archive is refused by the native reader for encryption.
+pub fn zip_needs_password(path: str) -> bool needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, 536_870_912)? } catch { e => { return false } }
+    let bytes = raw.into_vec()
+    try { zip.Archive.from_bytes_with(bytes.view_of(), zip_options())?; false } catch { e => match e { .Unsupported { feature: .Encrypted } => true, _ => false } }
+}
+
+/// List archive contents for the preview step. Empty when the archive is
+/// encrypted (without a usable password), unreadable, or unsupported.
+pub fn list_entries(archive_path: str, format: Format, password: str) -> Vec<EntryInfo> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match format {
+        .Zip => {
+            if zip_needs_password(archive_path) {
+                return bsdtar_list(archive_path, password)
+            }
+            let out: Vec<EntryInfo> = []
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 536_870_912)? } catch { e => { return out } }
+            let bytes = raw.into_vec()
+            let arc = try { zip.Archive.from_bytes_with(bytes.view_of(), zip_options())? } catch { e => { return out } }
+            for en in arc.entries() {
+                if !en.path.ends_with("/") {
+                    out.push(EntryInfo { name: en.path.clone(), size: en.uncompressed_size, size_known: true })
+                }
+            }
+            move out
+        }
+        .Tar => {
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 1_073_741_824)? } catch { e => { return tar_list(b"") } }
+            let v = raw.into_vec()
+            tar_list(v.view_of())
+        }
+        .TarGz => {
+            let out: Vec<EntryInfo> = []
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 536_870_912)? } catch { e => { return out } }
+            let rv = raw.into_vec()
+            let plain = try { std.compress.gzip.decompress(rv.view_of(), 1_073_741_824)? } catch { e => { return out } }
+            tar_list(plain.view_of())
+        }
+        .Gz => {
+            let raw = try { std.sys.Fs.read_regular_bounded(archive_path, 536_870_912)? } catch { e => { return tar_list(b"") } }
+            let rv = raw.into_vec()
+            let plain = try { std.compress.gzip.decompress(rv.view_of(), 1_073_741_824)? } catch { e => { return tar_list(b"") } }
+            let out: Vec<EntryInfo> = []
+            out.push(EntryInfo { name: stem_of(archive_path, .Gz), size: plain.len(), size_known: true })
+            move out
+        }
+        .Rar => bsdtar_list(archive_path, password),
+        .SevenZ => bsdtar_list(archive_path, password),
+        .Unknown => bsdtar_list(archive_path, password),
+    }
+}
+
+fn is_symlink(p: str) -> bool needs { std.sys.Fs } {
+    try { let st = std.sys.Fs.lstat(p)?; st.kind is std.sys.FileKind.Symlink } catch { e => false }
+}
+
+/// Expand pack inputs into (archive entry names, source paths) in walk order.
+fn pack_collect(inputs: [str]) -> (Vec<EntryInfo>, Vec<str>) needs { std.sys.Fs } {
+    let entries: Vec<EntryInfo> = []
+    let files: Vec<str> = []
+    for ii in 0..inputs.len() {
+        let input = inputs[ii].clone()
+        if !exists(input.clone()) { continue }
+        if is_dir(input.clone()) {
+            let walked = try { std.fs_ops.walk_dir(input.clone())? } catch { e => { continue } }
+            for w in walked.view_of() {
+                if w.is_dir || is_symlink(w.path.clone()) { continue }
+                let rel = w.path[input.len()..w.path.len()].clone()
+                entries.push(EntryInfo { name: "${base_name(input.clone())}${rel}", size: entry_size(w.path.clone()), size_known: true })
+                files.push(w.path.clone())
+            }
+        } else if !is_symlink(input.clone()) {
+            entries.push(EntryInfo { name: base_name(input.clone()), size: entry_size(input.clone()), size_known: true })
+            files.push(input.clone())
+        }
+    }
+    (entries, files)
+}
+
+/// Expand pack inputs into preview rows (regular files only, symlinks skipped).
+pub fn pack_expand(inputs: [str]) -> Vec<EntryInfo> needs { std.sys.Fs } {
+    let (entries, _files) = pack_collect(inputs)
+    move entries
+}
+
+fn pack_total(entries: [EntryInfo]) -> u64 {
+    let total = 0u64
+    for e in entries {
+        total += e.size
+    }
+    move total
+}
+
+fn zip_create(entries: [EntryInfo], files: [str], out_path: str) -> str needs { std.sys.Fs } {
+    let arc = zip.Archive.new()
+    for i in 0..entries.len() {
+        let en = entries[i]
+        let src = files[i].clone()
+        let data = try { std.sys.Fs.read_regular_bounded(src.clone(), 268_435_456)? } catch { e => { return "Cannot read ${src}: ${e}" } }
+        let v = data.into_vec()
+        let err = try { arc.put(en.name.clone(), v.view_of(), .Deflated)?; "" } catch { e => "ZIP error: ${e}" }
+        if !err.is_empty() { return err }
+    }
+    let bytes = arc.to_bytes()
+    try { std.sys.Fs.write_atomic(out_path, bytes.view_of())?; "" } catch { e => "Cannot write archive: ${e}" }
+}
+
+fn targz_create(entries: [EntryInfo], files: [str], out_path: str) -> str needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    let w = tar.Writer.new()
+    for i in 0..entries.len() {
+        let en = entries[i]
+        let src = files[i].clone()
+        let data = try { std.sys.Fs.read_regular_bounded(src.clone(), 268_435_456)? } catch { e => { return "Cannot read ${src}: ${e}" } }
+        let v = data.into_vec()
+        let hdr = tar.Header.file(en.name.clone(), v.len())
+        let err = try { w.write_entry(hdr, v.view_of(), mut out)?; "" } catch { e => "TAR error: ${e}" }
+        if !err.is_empty() { return err }
+    }
+    let err2 = try { w.finish(mut out)?; "" } catch { e => "TAR error: ${e}" }
+    if !err2.is_empty() { return err2 }
+    let gz = std.compress.gzip.compress(out.view_of())
+    try { std.sys.Fs.write_atomic(out_path, gz.view_of())?; "" } catch { e => "Cannot write archive: ${e}" }
+}
+
+fn sevenz_create(inputs: [str], out_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tool = bsdtar_tool()
+    if tool.is_empty() { return "bsdtar/tar not found on this system" }
+    let args: Vec<str> = [tool.clone(), "-a", "-cf", out_path.clone()]
+    for i in 0..inputs.len() {
+        let input = inputs[i].clone()
+        args.push("-C")
+        args.push(parent_dir(input.clone()))
+        args.push(base_name(input.clone()))
+    }
+    let cmd = std.sys.argv_command(args)
+    cmd.timeout_ns = 600_000_000_000
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e => { return "Cannot run ${tool}: ${e}" } }
+    match out.status {
+        std.sys.Exit.Code { code: 0 } => "",
+        std.sys.Exit.Code { code } => {
+            let line = first_line(out.stderr)
+            if line.is_empty() { "bsdtar failed (exit ${code})" } else { "bsdtar failed (exit ${code}): ${line}" }
+        }
+        _ => "bsdtar terminated abnormally",
+    }
+}
+
+/// Create an archive from files/folders. Returns "" on success, else an error.
+///
+/// Formats: ZIP and TAR.GZ are written natively in Blood; 7Z is created via
+/// bsdtar (libarchive), which uses the output extension to pick the format.
+pub fn create_archive(inputs: [str], format: Format, out_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match format {
+        .SevenZ => sevenz_create(inputs, out_path),
+        .Zip | .TarGz => {
+            let (entries, files) = pack_collect(inputs)
+            if entries.is_empty() { return "Nothing to pack" }
+            if pack_total(entries.view_of()) > 536_870_912u64 { return "Selection is larger than 512 MB" }
+            for i in 0..entries.len() {
+                for j in i + 1..entries.len() {
+                    if entries[i].name == entries[j].name {
+                        return "Duplicate name in archive: ${entries[i].name}"
+                    }
+                }
+            }
+            if format is .Zip {
+                zip_create(entries.view_of(), files.view_of(), out_path)
+            } else {
+                targz_create(entries.view_of(), files.view_of(), out_path)
+            }
+        }
+        _ => "Unsupported pack format",
+    }
+}
