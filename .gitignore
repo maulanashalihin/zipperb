@@ -3,3 +3,18 @@ bongkar-selftest
 zipperb
 .DS_Store
 brand/node_modules/
+
+# Selftest extraction outputs under testdata/ (regenerated each run;
+# the tar fixture contains a symlink, which Blood 0.0.25 loaders reject
+# inside a package, so builds must run with these cleaned or absent)
+testdata/sample/
+testdata/sample-*/
+testdata/sample.txt
+testdata/encrypted/
+testdata/evil/
+testdata/packed.zip
+testdata/packed-*.zip
+testdata/packed.tar.gz
+testdata/packed-*.tar.gz
+testdata/packed.7z
+testdata/packed-*.7z

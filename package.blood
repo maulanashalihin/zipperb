@@ -12,9 +12,10 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "zip", source: .Blood }
-        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "dd825ea5869483fde10a9e290f14f20db80367f7", path: "packages/core" } }
-        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "dd825ea5869483fde10a9e290f14f20db80367f7", path: "packages/theme" } }
-        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "dd825ea5869483fde10a9e290f14f20db80367f7", path: "packages/components" } }
+        Dep { name: "hero.core", source: .Git { url: "https://github.com/maulanashalihin/BloodHeroUI.git", rev: "9ba21f7f02fc6fcecb15f29bf3c261fc704e0d12", path: "packages/core" } }
+        Dep { name: "hero.theme", source: .Git { url: "https://github.com/maulanashalihin/BloodHeroUI.git", rev: "9ba21f7f02fc6fcecb15f29bf3c261fc704e0d12", path: "packages/theme" } }
+        Dep { name: "hero", source: .Git { url: "https://github.com/maulanashalihin/BloodHeroUI.git", rev: "9ba21f7f02fc6fcecb15f29bf3c261fc704e0d12", path: "packages/components" } }
         Dep { name: "tar", source: .Blood }
     ]
+    toolchain: "0.0.25"
 }
