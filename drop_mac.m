@@ -290,7 +290,7 @@ uint64_t bongkar_drop_drain(uint8_t *out, size_t cap) {
 uint64_t bongkar_pick_files(uint8_t *out, size_t cap) {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.canChooseFiles = YES;
-    panel.canChooseDirectories = NO;
+    panel.canChooseDirectories = YES;
     panel.allowsMultipleSelection = YES;
     panel.title = @"Open archive";
     if ([panel runModal] == NSModalResponseOK) {
