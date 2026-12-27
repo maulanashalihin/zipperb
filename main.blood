@@ -18,7 +18,6 @@ priv struct Item {
 }
 
 priv enum Msg {
-    EditPath(str)
     EditPassword(str)
     ChangeDest
     EditPackName(str)
@@ -27,7 +26,6 @@ priv enum Msg {
     Create
     Poll
     Pick
-    LoadPath
     Unlock
     ToggleReveal
     Extract
@@ -43,7 +41,6 @@ priv struct Model {
     encrypted: bool = false
     phase: Phase = .Empty
     message: str = ""
-    path_input: str = ""
     password: str = ""
     dest_input: str = ""
     poll_started: bool = false
@@ -353,7 +350,6 @@ priv fn reset_view(mut s: Model) {
     s.pack_paths = []
     s.pack_done = false
     s.dest_input = ""
-    s.path_input = ""
     s.note = ""
 }
 
@@ -397,7 +393,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) needs { bongkar.BongkarDrop } {
     let ext_st = v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD), color: .Some(hero.ink(t.muted)) })
     let drop_st = v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(20.0) })
     let vh = v.height()
-    let drop_h = std.f32.max(170.0, vh - 133.0)
+    let drop_h = std.f32.max(170.0, vh - 85.0)
     let pw_extra = if needs_password(s) { 44.0 } else { 0.0 }
     let fail_extra = if s.phase is .Failed { 68.0 } else { 0.0 }
     let panel_avail = std.f32.clamp(vh - 298.0 - pw_extra - fail_extra, 42.0, 220.0)
@@ -424,10 +420,6 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) needs { bongkar.BongkarDrop } {
                         hero.text(mut v, "drop-title", "Drop anything here", t, hero.Text { face: ui.FACE_SEMIBOLD, size: 14.0 })
                         hero.text(mut v, "drop-sub", "Peek inside before anything is extracted.", t, hero.Text { muted: true, size: 12.0 })
                         bongkar_button(t, mut v, "open", "Open archive", .Some(.FolderOpen), false, .Secondary, false, .Pick)
-                    }
-                    v.row("paste-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        bongkar_field(t, mut v, "path-input", "Paste a file path", s.path_input, s.path_input.is_empty(), false, .Fill, { move value => .EditPath(value) })
-                        bongkar_button(t, mut v, "add", "Add", .Some(.Plus), false, .Secondary, false, .LoadPath)
                     }
                 }
                 .Pack | .Packing => {
@@ -634,7 +626,6 @@ fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
             }
             cmds.after(std.time.millis(50), .Poll)
         }
-        .EditPath(value) => s.path_input = value.clone()
         .EditPassword(value) => {
             s.pw_wrong = false
             if s.pw_revealed {
@@ -657,7 +648,6 @@ fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
             }
         }
         .Pick => load_paths(mut s, drop_pick()),
-        .LoadPath => load_paths(mut s, [s.path_input.clone()]),
         .Unlock => {
             if s.current is .Some(it) && !s.password.is_empty() {
                 let entries = list_entries(it.path.clone(), it.format, s.password.clone())
