@@ -589,7 +589,7 @@ priv fn draw(s: Model, mut v: ui.View<Msg>) needs { bongkar.BongkarDrop } {
     }
 }
 
-fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, bongkar.BongkarDrop } {
+fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.FsSys, bongkar.BongkarDrop } {
     if !s.drop_ready && drop_install() {
         s.drop_ready = true
     }
@@ -742,7 +742,7 @@ fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, s
 // queue) even when the window opens without any user event.
 
 
-priv fn run_app(title: str, w: f32, move state: Model) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, bongkar.BongkarDrop } {
+priv fn run_app(title: str, w: f32, move state: Model) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.FsSys, bongkar.BongkarDrop } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let s = move state
@@ -804,7 +804,7 @@ priv fn run_app(title: str, w: f32, move state: Model) -> u8 needs { ui.WindowHo
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, BongkarDrop } {
+    provide { std.sys.Host, ui.WindowHost, BongkarDrop, std.sys.FsSys } {
         let _early = drop_install()
         let lock_opt = try { std.sys.Fs.try_lock_path("/tmp/zipperb.lock")? } catch { std.sys.IoError { .. } => { return 1u8 } }
         let lock = match lock_opt {

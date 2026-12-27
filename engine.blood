@@ -548,14 +548,23 @@ fn targz_create(entries: [EntryInfo], files: [str], out_path: str) -> str needs 
     try { std.sys.Fs.write_atomic(out_path, gz.view_of())?; "" } catch { e => "Cannot write archive: ${e}" }
 }
 
-fn sevenz_create(inputs: [str], out_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Prefix `p` with the working directory when it is not already absolute.
+/// bsdtar resolves each `-C` relative to the directory left by the previous
+/// `-C`, so relative parents break with multiple inputs from different dirs.
+fn absolutize(p: str) -> str needs { std.sys.FsSys } {
+    if p.starts_with("/") { return p.clone() }
+    let cwd = try { std.sys.cwd()? } catch { e => return p.clone() }
+    if cwd.ends_with("/") { "${cwd}${p}" } else { "${cwd}/${p}" }
+}
+
+fn sevenz_create(inputs: [str], out_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.FsSys } {
     let tool = bsdtar_tool()
     if tool.is_empty() { return "bsdtar/tar not found on this system" }
-    let args: Vec<str> = [tool.clone(), "-a", "-cf", out_path.clone()]
+    let args: Vec<str> = [tool.clone(), "-a", "-cf", absolutize(out_path.clone())]
     for i in 0..inputs.len() {
         let input = inputs[i].clone()
         args.push("-C")
-        args.push(parent_dir(input.clone()))
+        args.push(absolutize(parent_dir(input.clone())))
         args.push(base_name(input.clone()))
     }
     let cmd = std.sys.argv_command(args)
@@ -577,7 +586,7 @@ fn sevenz_create(inputs: [str], out_path: str) -> str needs { std.sys.Env, std.s
 ///
 /// Formats: ZIP and TAR.GZ are written natively in Blood; 7Z is created via
 /// bsdtar (libarchive), which uses the output extension to pick the format.
-pub fn create_archive(inputs: [str], format: Format, out_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn create_archive(inputs: [str], format: Format, out_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.FsSys } {
     match format {
         .SevenZ => sevenz_create(inputs, out_path),
         .Zip | .TarGz => {

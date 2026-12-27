@@ -19,8 +19,8 @@ fn read_small(path: str) -> str needs { std.sys.Fs } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
-        let base = "/Volumes/data/Project/bongkar/testdata"
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.FsSys } {
+        let base = "testdata"
         let fails = 0u64
 
         // Detection.

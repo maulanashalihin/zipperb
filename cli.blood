@@ -212,7 +212,7 @@ fn cmd_extract(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     0u8
 }
 
-fn cmd_create(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn cmd_create(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.FsSys } {
     let (tail, perr) = parse_tail(args, 1)
     if !perr.is_empty() { return err_exit(1u64, perr) }
     if tail.pos.len() < 2 { return err_exit(1u64, "usage: zipperb create <output> <input...> [--format zip|tar.gz|7z] [--force] — ${USAGE_SHORT}") }
@@ -250,7 +250,7 @@ fn print_help() needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.FsSys } {
         let args = std.os.args()
         if args.len() < 1 {
             emit(err_json(1u64, USAGE_SHORT.clone()))

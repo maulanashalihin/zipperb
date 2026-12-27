@@ -1,0 +1,152 @@
+<p align="center">
+  <img src="brand/bongkar-zipper-diag-v7.png" width="128" alt="Zipper B app icon">
+</p>
+
+# Zipper B
+
+**Drop it. Peek inside. Done.**
+
+A macOS archive utility that always shows you what's inside beforeanything happens to it. Zipper B is preview-first: open an archive, see its contents, then extract — or drop files and folders to pack them into a new archive. A headless CLI with the same engine ships alongside the app, so scripts and AI agents can do the same work without touching the window.
+
+**macOS 11+ · Built with [Blood](https://github.com/anomalyco/blood) + BloodHeroUI · Native engine with bsdtar fallback**
+
+| Empty state | Preview before extracting |
+|---|---|
+| ![Empty state](screenshots/empty-state.png) | ![Archive preview](screenshots/preview.png) |
+
+## Features
+
+- **Preview-first extraction** — double-click, drag, or pick an archive and see its full contents (names + sizes) before anything is written to disk.
+- **Drop anything** — dropping an archive opens its preview; dropping files or folders opens the pack (create archive) flow. The **Open archive** button mirrors drag & drop, including selecting folders to zip.
+- **Contextual passwords** — a password field appears only when an archive is actually encrypted, is masked with a reveal toggle, and wrong-password feedback sticks to the field instead of shouting in a toast.
+- **Safe destinations** — extraction defaults to a sibling folder named after the archive, uniquified (`name`, `name-2`, `name-3`, …) so it never overwrites anything; change it with the native directory picker.
+- **Headless CLI companion** — `detect`, `list`, `extract`, and `create` with JSON output and stable exit codes, designed for scripts and AI agents.
+- **Follows your system appearance** — light/dark automatically, with an env override for terminal launches.
+- **Zip-slip safe** — absolute paths, `..` traversal, backslash tricks, and drive prefixes in entry names are rejected, and pack inputs skip symlinks.
+
+## Supported formats
+
+| Format | List / Extract | Create | Engine |
+|---|---|---|---|
+| ZIP | ✔ | ✔ | Native (stored/deflate); encrypted ZIPs fall back to bsdtar |
+| TAR | ✔ | — | Native |
+| TAR.GZ / TGZ | ✔ | ✔ | Native (tar writer + gzip) |
+| GZ (single file) | ✔ | — | Native |
+| RAR | ✔ | — | bsdtar (libarchive) fallback |
+| 7Z | ✔ | ✔ | bsdtar fallback |
+
+Encrypted ZIPs list their entry names without a password but require one to extract. Everything outside the table (bz2, zstd, split/multi-volume archives) is reported as explicitly unsupported — never a silent failure. Native readers enforce sanity size bounds.
+
+## Install
+
+### Build from source
+
+Requirements:
+
+- macOS 11 or later
+- The [Blood](https://github.com/anomalyco/blood) 0.0.23 toolchain (`blood` on your `PATH`)
+- Possibly `wasm-ld` for Blood's link step (`brew install lld` on this machine)
+- `bsdtar`/`tar` for RAR/7Z support — both ship with macOS
+
+```sh
+git clone <your-repo-url> ZipperB
+cd ZipperB
+
+blood build bongkar.main -o bongkar-desktop
+blood build bongkar.cli.main -o zipperb   # optional CLI; included in the app bundle when present
+./make-app.sh                              # installs ~/Applications/Zipper B.app
+```
+
+### Make Zipper B the default handler (optional)
+
+After installing, you can right-click any archive in Finder → *Open With → Zipper B*. To set it for every supported type at once with [duti](https://github.com/moretension/duti) (`brew install duti`):
+
+```sh
+for uti in public.zip-archive com.rarlab.rar-archive org.7-zip.7-zip-archive public.tar-archive org.gnu.gnu-zip-archive; do
+  duti -s com.zipperb.app "$uti" all
+done
+```
+
+## GUI usage
+
+1. **Open an archive** — double-click it (once Zipper B is the default handler), drag it onto the window, or click **Open archive**.
+2. **Peek inside** — the contents list shows every entry with its size. Encrypted archives reveal a password field only when one is actually needed.
+3. **Extract** — press **Extract** to unpack into the suggested folder next to the archive (or **Change…** to pick another destination). Existing folders are never overwritten; a `-2`, `-3`, … suffix is added instead.
+4. **Create an archive** — drag files/a folder onto the window, or click **Open archive** and select them. Name the archive, pick ZIP, TAR.GZ, or 7Z, and press **Create**. A *Reveal* button takes you to the result in Finder.
+
+## CLI usage
+
+The same engine is available headless — handy for scripts, automation, and AI agents that should inspect and unpack archives without driving the GUI:
+
+```sh
+zipperb detect sample.zip
+# {"ok":true,"code":0,"path":"sample.zip","format":"zip","encrypted":false}
+
+zipperb list sample.rar
+# {"ok":true,"code":0,"path":"sample.rar","format":"rar","encrypted":false,"entries":[{"name":"test.txt","size":null}]}
+
+ZIPPERB_PASSWORD=secretpw zipperb extract encrypted.zip --dest ./out
+zipperb create backup.zip ./photos ./documents --format zip
+```
+
+| Command | Description |
+|---|---|
+| `zipperb detect <path>` | Report format (`zip`, `tar`, `tar.gz`, `gz`, `rar`, `7z`, `unknown`) and whether a ZIP is encrypted |
+| `zipperb list <path> [--password-env NAME]` | JSON listing of entries (`name`, `size`; `null` when sizes are unknown, e.g. bsdtar listings) |
+| `zipperb extract <path> [--dest DIR] [--password-env NAME]` | Extract to `--dest`, or to the same uniquified sibling folder the GUI uses |
+| `zipperb create <output> <input...> [--format zip\|tar.gz\|7z] [--force]` | Create an archive from files/folders; refuses to overwrite without `--force` |
+
+Rules of the CLI:
+
+- Exactly one JSON object on stdout per invocation (`{"ok":true,...}` or `{"ok":false,"code":N,"error":"..."}`); `--help` prints human-readable usage instead.
+- **Exit codes:** `0` ok · `1` error/usage · `2` unsupported format · `3` password required or wrong · `4` unsafe entry path (zip-slip rejected, nothing written).
+- **Passwords are read from the environment only** (`ZIPPERB_PASSWORD` by default, or the variable named by `--password-env`) — never from argv, where they would leak into process lists and shell history. `BONGKAR_PASSWORD` is still accepted as a fallback.
+- Entry sizes in listings can be `null` when the underlying lister (bsdtar) does not report them.
+
+The CLI binary is built from `cli.blood` and, when present at bundle time, is installed inside the app at `Contents/MacOS/zipperb`.
+
+## Safety model
+
+- Entry paths are normalized and rejected if absolute, containing `..`, backslashes, or drive prefixes (classic zip-slip).
+- Packing skips symlinks and non-regular files.
+- Extraction destinations are uniquified — pre-existing files and folders are never overwritten.
+- The GUI and CLI share one engine, so safety behavior is identical in both.
+
+## Development
+
+```sh
+# GUI app (dev binary)
+blood build bongkar.main -o bongkar-desktop
+
+# Headless CLI
+blood build bongkar.cli.main -o zipperb
+
+# Headless verification suite (run from the repo root; fixtures live in testdata/)
+blood build bongkar.selftest.main -o bongkar-selftest
+./bongkar-selftest   # exits 0 only if every check passes
+```
+
+The selftest writes extracted outputs into `testdata/`; reset the fixtures afterwards with `git clean -fd testdata`.
+
+Environment variables (terminal launches): `ZIPPERB_OPEN=<path>` seeds the GUI with a file/folder on startup, `ZIPPERB_THEME=dark|light` locks the appearance, `ZIPPERB_PASSWORD` supplies archive passwords to the CLI. The legacy `BONGKAR_*` spellings still work as fallbacks.
+
+### Project layout
+
+| Path | What it is |
+|---|---|
+| `main.blood` | The GUI: model, update, custom controls, custom runner loop |
+| `engine.blood` | Shared engine: detection, listing, extraction, creation (native + bsdtar fallback) |
+| `cli.blood` | Headless CLI entry point (`bongkar.cli`) |
+| `selftest.blood` | Headless verification program over `testdata/` fixtures |
+| `drop.blood` + `drop_mac.m` | ObjC FFI shim: drag & drop destination, open panels, AppleEvent/default-handler plumbing, system-appearance probe |
+| `make-app.sh` | Builds `~/Applications/Zipper B.app` (Info.plist document types, icon, ad-hoc codesign, Launch Services registration) |
+| `brand/` | Logo candidates and the Bediz scripts that draw them |
+| `testdata/` | Fixtures: sample archives in every supported format, an encrypted ZIP (password `secretpw`), and an `evil.zip` zip-slip case |
+
+## About the name
+
+Zipper B was formerly called **Bongkar** — Indonesian for "to unpack / take apart" — which is still the folder this code lives in and the source of the letter B. The Zipper B monogram is the initial, with a zipper track down its spine and a slider parked where the archive opens.
+
+## License
+
+No license file yet — treat this repository as all rights reserved until one is added. (Noted for the maintainer: add a `LICENSE` before any public redistribution.)
