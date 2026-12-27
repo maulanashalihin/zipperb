@@ -39,6 +39,16 @@ Encrypted ZIPs list their entry names without a password but require one to extr
 
 ## Install
 
+### Install script (Terminal — fastest)
+
+Apple Silicon Macs can install straight from the Terminal in one paste. The script downloads this release, verifies it against `SHA256SUMS`, installs `Zipper B.app` to `/Applications`, clears quarantine (so Gatekeeper will not block the first launch), and links the `zipperb` CLI into `~/.local/bin`:
+
+```sh
+curl -fsSL https://github.com/maulanashalihin/zipperb/releases/download/v0.1.0/install.sh | sh
+```
+
+Prefer to read before you run? Download `install.sh` from the [release page](https://github.com/maulanashalihin/zipperb/releases/tag/v0.1.0), inspect it, then run `sh install.sh`. Override the version with `ZIPPERB_VERSION=vX.Y.Z sh install.sh`. The script refuses non-Apple-Silicon machines and any download whose checksum does not match. The manual zip download further below remains available for GUI-only users (with the one-time Gatekeeper step described there).
+
 ### Build from source
 
 Requirements:
