@@ -1,6 +1,7 @@
 bongkar-desktop
 bongkar-selftest
 zipperb
+.blood/
 .DS_Store
 brand/node_modules/
 
